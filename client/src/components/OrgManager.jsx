@@ -15,15 +15,21 @@ import {
   XCircle,
   AlertTriangle,
   FileText,
+  Trash2,
+  ShieldOff,
+  Shield,
+  DollarSign,
+  Edit2,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 
 export default function OrgManager({
   token,
-  orgs,
+  orgs = [],
   setOrgs,
   selectedOrg,
   setSelectedOrg,
-  projects,
+  projects = [],
   setProjects,
   selectedProject,
   setSelectedProject,
@@ -40,6 +46,11 @@ export default function OrgManager({
   const [showProjectModal, setShowProjectModal] = useState(false);
   const [showTeamModal, setShowTeamModal] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [budgetModalMember, setBudgetModalMember] = useState(null);
+  const [budgetInput, setBudgetInput] = useState('');
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [budgetModalError, setBudgetModalError] = useState('');
 
   // Form Inputs
   const [newOrgName, setNewOrgName] = useState('');
@@ -49,32 +60,46 @@ export default function OrgManager({
 
   // Status & Feedback States
   const [error, setError] = useState('');
+  const [modalError, setModalError] = useState('');
+  const [creating, setCreating] = useState(false);
   const [copiedKey, setCopiedKey] = useState(null);
   const [inviteSummary, setInviteSummary] = useState(null);
   const [inviting, setInviting] = useState(false);
+
+  // Per-member action loading state (keyed by memberId)
+  const [memberActionLoading, setMemberActionLoading] = useState({});
 
   const authHeaders = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
   };
 
-  // Fetch Projects when selectedOrg changes
-  useEffect(() => {
+  // Helper to open modals cleanly
+  const openOrgModal = () => {
+    setModalError('');
+    setNewOrgName('');
+    setShowOrgModal(true);
+  };
+
+  const openProjectModal = () => {
+    setModalError('');
+    setNewProjectName('');
     if (!selectedOrg) {
-      setProjects([]);
-      setSelectedProject(null);
+      setShowOrgModal(true);
+    } else {
+      setShowProjectModal(true);
+    }
+  };
+
+  const openTeamModal = () => {
+    setModalError('');
+    setNewTeamName('');
+    if (!selectedProject) {
+      setError('Please select or create a project first');
       return;
     }
-    fetch(`/api/organizations/${selectedOrg.id}/projects`, { headers: authHeaders })
-      .then((res) => res.json())
-      .then((data) => {
-        setProjects(data);
-        if (data.length > 0 && (!selectedProject || !data.some((p) => p.id === selectedProject.id))) {
-          setSelectedProject(data[0]);
-        }
-      })
-      .catch(() => setError('Failed to fetch projects'));
-  }, [selectedOrg]);
+    setShowTeamModal(true);
+  };
 
   // Fetch Teams when selectedProject changes
   useEffect(() => {
@@ -83,8 +108,11 @@ export default function OrgManager({
       setSelectedTeam(null);
       return;
     }
-    fetch(`/api/projects/${selectedProject.id}/teams`, { headers: authHeaders })
-      .then((res) => res.json())
+    apiFetch(`/api/projects/${selectedProject.id}/teams`, { headers: authHeaders })
+      .then((res) => {
+        if (res.ok) return res.json();
+        throw new Error('Failed to fetch teams');
+      })
       .then((data) => {
         setTeams(data);
         if (data.length > 0) {
@@ -93,7 +121,7 @@ export default function OrgManager({
           setSelectedTeam(null);
         }
       })
-      .catch(() => setError('Failed to fetch teams'));
+      .catch((err) => setError(err.message));
   }, [selectedProject]);
 
   // Fetch Members when selectedTeam changes
@@ -103,7 +131,7 @@ export default function OrgManager({
       return;
     }
     try {
-      const res = await fetch(`/api/teams/${selectedTeam.id}/members`, { headers: authHeaders });
+      const res = await apiFetch(`/api/teams/${selectedTeam.id}/members`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setMembers(data);
@@ -121,65 +149,290 @@ export default function OrgManager({
   const handleCreateOrg = async (e) => {
     e.preventDefault();
     if (!newOrgName.trim()) return;
+    setCreating(true);
+    setModalError('');
+    setError('');
+
     try {
-      const res = await fetch('/api/organizations', {
+      const res = await apiFetch('/api/organizations', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ name: newOrgName }),
+        body: JSON.stringify({ name: newOrgName.trim() }),
       });
+      const data = await res.json();
+
       if (res.ok) {
-        const org = await res.json();
-        setOrgs([org, ...orgs]);
-        setSelectedOrg(org);
+        const updatedOrgs = [data, ...(orgs || [])];
+        setOrgs(updatedOrgs);
+        setSelectedOrg(data);
         setNewOrgName('');
         setShowOrgModal(false);
+        if (onRefreshAll) onRefreshAll();
+      } else {
+        setModalError(data.error || 'Failed to create organization');
       }
     } catch (err) {
-      setError('Failed to create organization');
+      setModalError('Network error failed to create organization');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // Delete Organization
+  const handleDeleteOrg = async (orgId, orgName) => {
+    if (!window.confirm(`Are you sure you want to delete organization "${orgName}"? All its projects, teams, and API keys will be permanently deleted.`)) {
+      return;
+    }
+    setError('');
+    try {
+      const res = await apiFetch(`/api/organizations/${orgId}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        const updatedOrgs = orgs.filter((o) => o.id !== orgId);
+        setOrgs(updatedOrgs);
+        if (selectedOrg?.id === orgId) {
+          setSelectedOrg(updatedOrgs.length > 0 ? updatedOrgs[0] : null);
+        }
+        if (onRefreshAll) onRefreshAll();
+      } else {
+        const data = await res.json();
+        setError(data.error || 'Failed to delete organization');
+      }
+    } catch (err) {
+      setError('Network error failed to delete organization');
     }
   };
 
   // Create Project
   const handleCreateProject = async (e) => {
     e.preventDefault();
-    if (!newProjectName.trim() || !selectedOrg) return;
+    if (!newProjectName.trim()) return;
+
+    if (!selectedOrg) {
+      setModalError('Please select or create an organization first');
+      return;
+    }
+
+    setCreating(true);
+    setModalError('');
+    setError('');
+
     try {
-      const res = await fetch(`/api/organizations/${selectedOrg.id}/projects`, {
+      const res = await apiFetch(`/api/organizations/${selectedOrg.id}/projects`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ name: newProjectName }),
+        body: JSON.stringify({ name: newProjectName.trim() }),
       });
+      const data = await res.json();
+
       if (res.ok) {
-        const proj = await res.json();
-        setProjects([proj, ...projects]);
-        setSelectedProject(proj);
+        setProjects([data, ...(projects || [])]);
+        setSelectedProject(data);
         setNewProjectName('');
         setShowProjectModal(false);
+      } else {
+        setModalError(data.error || 'Failed to create project');
       }
     } catch (err) {
-      setError('Failed to create project');
+      setModalError('Network error failed to create project');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // Delete Project
+  const handleDeleteProject = async (projectId, projectName, e) => {
+    if (e) e.stopPropagation();
+    if (!window.confirm(`Are you sure you want to delete project "${projectName}"? All teams inside it will be permanently deleted.`)) {
+      return;
+    }
+    setError('');
+    try {
+      const res = await apiFetch(`/api/projects/${projectId}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        const updatedProjects = projects.filter((p) => p.id !== projectId);
+        setProjects(updatedProjects);
+        if (selectedProject?.id === projectId) {
+          setSelectedProject(updatedProjects.length > 0 ? updatedProjects[0] : null);
+        }
+      } else {
+        const data = await res.json();
+        setError(data.error || 'Failed to delete project');
+      }
+    } catch (err) {
+      setError('Network error failed to delete project');
     }
   };
 
   // Create Team
   const handleCreateTeam = async (e) => {
     e.preventDefault();
-    if (!newTeamName.trim() || !selectedProject) return;
+    if (!newTeamName.trim()) return;
+
+    if (!selectedProject) {
+      setModalError('Please select or create a project first');
+      return;
+    }
+
+    setCreating(true);
+    setModalError('');
+    setError('');
+
     try {
-      const res = await fetch(`/api/projects/${selectedProject.id}/teams`, {
+      const res = await apiFetch(`/api/projects/${selectedProject.id}/teams`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ name: newTeamName }),
+        body: JSON.stringify({ name: newTeamName.trim() }),
       });
+      const data = await res.json();
+
       if (res.ok) {
-        const team = await res.json();
-        setTeams([team, ...teams]);
-        setSelectedTeam(team);
+        setTeams([data, ...(teams || [])]);
+        setSelectedTeam(data);
         setNewTeamName('');
         setShowTeamModal(false);
+      } else {
+        setModalError(data.error || 'Failed to create team');
       }
     } catch (err) {
-      setError('Failed to create team');
+      setModalError('Network error failed to create team');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // Delete Team
+  const handleDeleteTeam = async (teamId, teamName, e) => {
+    if (e) e.stopPropagation();
+    if (!window.confirm(`Are you sure you want to delete team "${teamName}"?`)) {
+      return;
+    }
+    setError('');
+    try {
+      const res = await apiFetch(`/api/teams/${teamId}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        const updatedTeams = teams.filter((t) => t.id !== teamId);
+        setTeams(updatedTeams);
+        if (selectedTeam?.id === teamId) {
+          setSelectedTeam(updatedTeams.length > 0 ? updatedTeams[0] : null);
+        }
+      } else {
+        const data = await res.json();
+        setError(data.error || 'Failed to delete team');
+      }
+    } catch (err) {
+      setError('Network error failed to delete team');
+    }
+  };
+
+  // Delete Team Member
+  const handleDeleteMember = async (memberId, email) => {
+    if (!window.confirm(`Are you sure you want to remove member ${email} from this team?`)) {
+      return;
+    }
+    setError('');
+    try {
+      const res = await apiFetch(`/api/team-members/${memberId}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        setMembers(members.filter((m) => m.id !== memberId));
+      } else {
+        const data = await res.json();
+        setError(data.error || 'Failed to remove team member');
+      }
+    } catch (err) {
+      setError('Network error failed to remove team member');
+    }
+  };
+
+  // Revoke / Unrevoke a member's API key
+  const handleToggleRevoke = async (member) => {
+    const action = member.is_revoked ? 'unrevoke' : 'revoke';
+    const confirmMsg = member.is_revoked
+      ? `Reinstate API key for ${member.email}? They will be able to make requests again immediately.`
+      : `Revoke API key for ${member.email}? Their requests will be blocked immediately.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setMemberActionLoading((prev) => ({ ...prev, [member.id]: 'revoke' }));
+    setError('');
+
+    try {
+      const res = await apiFetch(`/api/team-members/${member.id}/${action}`, {
+        method: 'PUT',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        await fetchMembers();
+      } else {
+        const data = await res.json();
+        setError(data.error || `Failed to ${action} API key`);
+      }
+    } catch (err) {
+      setError(`Network error failed to ${action} API key`);
+    } finally {
+      setMemberActionLoading((prev) => ({ ...prev, [member.id]: null }));
+    }
+  };
+
+  // Open budget modal for a member
+  const openBudgetModal = (member) => {
+    setBudgetModalMember(member);
+    setBudgetInput(member.monthly_budget_usd !== null && member.monthly_budget_usd !== undefined
+      ? String(parseFloat(member.monthly_budget_usd).toFixed(2))
+      : '');
+    setBudgetModalError('');
+    setShowBudgetModal(true);
+  };
+
+  // Save budget for a member
+  const handleSaveBudget = async (e) => {
+    e.preventDefault();
+    if (!budgetModalMember) return;
+
+    setBudgetSaving(true);
+    setBudgetModalError('');
+
+    // Empty string means "remove cap"
+    const payload = {
+      monthly_budget_usd: budgetInput.trim() === '' ? null : parseFloat(budgetInput),
+    };
+
+    if (payload.monthly_budget_usd !== null && (isNaN(payload.monthly_budget_usd) || payload.monthly_budget_usd < 0)) {
+      setBudgetModalError('Please enter a valid positive number, or leave blank to remove the cap.');
+      setBudgetSaving(false);
+      return;
+    }
+
+    try {
+      const res = await apiFetch(`/api/team-members/${budgetModalMember.id}/budget`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        setShowBudgetModal(false);
+        setBudgetModalMember(null);
+        await fetchMembers();
+      } else {
+        const data = await res.json();
+        setBudgetModalError(data.error || 'Failed to update budget');
+      }
+    } catch (err) {
+      setBudgetModalError('Network error failed to update budget');
+    } finally {
+      setBudgetSaving(false);
     }
   };
 
@@ -192,7 +445,6 @@ export default function OrgManager({
     setError('');
     setInviteSummary(null);
 
-    // Client-side parsing & format validation preview
     const rawEmails = inviteText.split(/[\n,;]+/).map((e) => e.trim()).filter(Boolean);
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -204,7 +456,7 @@ export default function OrgManager({
     }
 
     try {
-      const res = await fetch(`/api/teams/${selectedTeam.id}/members/bulk`, {
+      const res = await apiFetch(`/api/teams/${selectedTeam.id}/members/bulk`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ emails: rawEmails }),
@@ -232,6 +484,13 @@ export default function OrgManager({
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
+  // Format USD spend
+  const fmtUsd = (val) => {
+    const n = parseFloat(val);
+    if (isNaN(n)) return '$0.00';
+    return `$${n.toFixed(4)}`;
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       {error && (
@@ -255,7 +514,7 @@ export default function OrgManager({
             setDrillLevel('projects');
           }}
         >
-          {selectedOrg ? selectedOrg.name : 'Organization'}
+          {selectedOrg ? selectedOrg.name : 'Organizations'}
         </span>
         {selectedProject && drillLevel !== 'projects' && (
           <>
@@ -283,49 +542,82 @@ export default function OrgManager({
         {/* LEVEL 1: Organization's Projects View */}
         {drillLevel === 'projects' && (
           <>
-            <h2 className="canva-card-title">
-              <span className="underline">Your Organization&apos;s Projects</span>
-            </h2>
-
-            {projects.length === 0 ? (
+            {!selectedOrg ? (
               <div className="canva-empty-state">
                 <div className="canva-empty-icon">
-                  <Folder size={32} />
+                  <Building2 size={36} color="var(--accent-cyan)" />
                 </div>
-                <div className="canva-empty-title">No Projects Yet</div>
+                <div className="canva-empty-title">No Organization Selected</div>
                 <div className="canva-empty-desc">
-                  This organization doesn&apos;t have any projects. Create your first project to start organizing teams and tracking spend.
+                  You haven&apos;t created or selected an organization yet. Create your organization to start organizing projects, teams, and tracking spend.
                 </div>
-                <button className="canva-action-btn" onClick={() => setShowProjectModal(true)}>
-                  <Plus size={18} /> Create First Project
+                <button className="canva-action-btn" onClick={openOrgModal}>
+                  <Plus size={18} /> Create New Organization
                 </button>
               </div>
             ) : (
-              <div className="canva-grid">
-                {projects.map((proj) => (
-                  <div
-                    key={proj.id}
-                    className={`canva-item-card ${selectedProject?.id === proj.id ? 'selected' : ''}`}
-                    onClick={() => {
-                      setSelectedProject(proj);
-                      setDrillLevel('teams');
-                    }}
-                  >
-                    <FileText size={36} className="card-file-icon" />
-                    <span>{proj.name}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+              <>
+                <h2 className="canva-card-title">
+                  <span className="underline">{selectedOrg.name}&apos;s Projects</span>
+                </h2>
 
-            <div className="canva-bottom-actions">
-              <button className="canva-action-btn" onClick={() => setShowOrgModal(true)}>
-                <Plus size={18} /> Create New Org.
-              </button>
-              <button className="canva-action-btn" onClick={() => setShowProjectModal(true)}>
-                <Plus size={18} /> Create New Project
-              </button>
-            </div>
+                {projects.length === 0 ? (
+                  <div className="canva-empty-state">
+                    <div className="canva-empty-icon">
+                      <Folder size={32} />
+                    </div>
+                    <div className="canva-empty-title">No Projects Yet in {selectedOrg.name}</div>
+                    <div className="canva-empty-desc">
+                      This organization doesn&apos;t have any projects. Create your first project to start organizing teams and tracking spend.
+                    </div>
+                    <button className="canva-action-btn" onClick={openProjectModal}>
+                      <Plus size={18} /> Create First Project
+                    </button>
+                  </div>
+                ) : (
+                  <div className="canva-grid">
+                    {projects.map((proj) => (
+                      <div
+                        key={proj.id}
+                        className={`canva-item-card ${selectedProject?.id === proj.id ? 'selected' : ''}`}
+                        onClick={() => {
+                          setSelectedProject(proj);
+                          setDrillLevel('teams');
+                        }}
+                        style={{ position: 'relative' }}
+                      >
+                        <button
+                          type="button"
+                          className="card-delete-btn"
+                          onClick={(e) => handleDeleteProject(proj.id, proj.name, e)}
+                          title="Delete Project"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                        <FileText size={36} className="card-file-icon" />
+                        <span>{proj.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="canva-bottom-actions">
+                  <button className="canva-action-btn" onClick={openOrgModal}>
+                    <Plus size={18} /> Create New Org.
+                  </button>
+                  <button className="canva-action-btn" onClick={openProjectModal}>
+                    <Plus size={18} /> Create New Project
+                  </button>
+                  <button
+                    className="canva-action-btn btn-danger"
+                    onClick={() => handleDeleteOrg(selectedOrg.id, selectedOrg.name)}
+                    title="Delete Current Organization"
+                  >
+                    <Trash2 size={18} /> Delete Org
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -345,7 +637,7 @@ export default function OrgManager({
                 <div className="canva-empty-desc">
                   Create your first team under this project to start inviting employees and generating dedicated BillAI API keys.
                 </div>
-                <button className="canva-action-btn" onClick={() => setShowTeamModal(true)}>
+                <button className="canva-action-btn" onClick={openTeamModal}>
                   <Plus size={18} /> Create First Team
                 </button>
               </div>
@@ -359,7 +651,16 @@ export default function OrgManager({
                       setSelectedTeam(t);
                       setDrillLevel('members');
                     }}
+                    style={{ position: 'relative' }}
                   >
+                    <button
+                      type="button"
+                      className="card-delete-btn"
+                      onClick={(e) => handleDeleteTeam(t.id, t.name, e)}
+                      title="Delete Team"
+                    >
+                      <Trash2 size={15} />
+                    </button>
                     <Users size={36} className="card-team-icon" />
                     <span>{t.name}</span>
                   </div>
@@ -375,8 +676,15 @@ export default function OrgManager({
               >
                 ← Back to Projects
               </button>
-              <button className="canva-action-btn" onClick={() => setShowTeamModal(true)}>
+              <button className="canva-action-btn" onClick={openTeamModal}>
                 <Plus size={18} /> Create New Team
+              </button>
+              <button
+                className="canva-action-btn btn-danger"
+                onClick={(e) => handleDeleteProject(selectedProject.id, selectedProject.name, e)}
+                title="Delete Current Project"
+              >
+                <Trash2 size={18} /> Delete Project
               </button>
             </div>
           </>
@@ -396,16 +704,19 @@ export default function OrgManager({
                 <thead>
                   <tr>
                     <th>Employee Email</th>
-                    <th>Name</th>
-                    <th>Per-Employee key</th>
+                    <th>Per-Employee Key</th>
                     <th>Invite Status</th>
+                    <th>Key Status</th>
+                    <th style={{ textAlign: 'right' }}>Budget / Month</th>
+                    <th style={{ textAlign: 'right' }}>This Month Spend</th>
                     <th>Joined</th>
+                    <th style={{ width: '140px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {members.length === 0 ? (
                     <tr>
-                      <td colSpan="5" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
+                      <td colSpan="8" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
                         <div style={{ color: 'var(--text-muted)', marginBottom: '1rem', fontSize: '0.95rem' }}>
                           No team members added yet to <strong>{selectedTeam.name}</strong>.
                         </div>
@@ -416,13 +727,20 @@ export default function OrgManager({
                     </tr>
                   ) : (
                     members.map((m) => {
-                      const nameHandle = m.email.split('@')[0];
+                      const isLoadingRevoke = memberActionLoading[m.id] === 'revoke';
+                      const monthSpend = parseFloat(m.current_month_spend) || 0;
+                      const budget = m.monthly_budget_usd !== null && m.monthly_budget_usd !== undefined
+                        ? parseFloat(m.monthly_budget_usd)
+                        : null;
+                      const isOverBudget = budget !== null && monthSpend >= budget;
+
                       return (
-                        <tr key={m.id}>
+                        <tr key={m.id} style={{ opacity: m.is_revoked ? 0.65 : 1 }}>
                           <td style={{ fontWeight: 600, color: 'var(--text-main)' }}>{m.email}</td>
-                          <td style={{ color: 'var(--text-muted)', textTransform: 'capitalize' }}>{nameHandle}</td>
                           <td className="mono">
-                            <span style={{ fontSize: '0.85rem', color: 'var(--accent-cyan)' }}>{m.billai_key}</span>{' '}
+                            <span style={{ fontSize: '0.82rem', color: m.is_revoked ? 'var(--text-muted)' : 'var(--accent-cyan)' }}>
+                              {m.billai_key}
+                            </span>{' '}
                             <button
                               className="copy-key"
                               onClick={() => copyToClipboard(m.billai_key, m.id)}
@@ -436,8 +754,99 @@ export default function OrgManager({
                               {m.invite_status.toUpperCase()}
                             </span>
                           </td>
+                          <td>
+                            {m.is_revoked ? (
+                              <span
+                                className="status-badge"
+                                style={{
+                                  background: 'rgba(239,68,68,0.15)',
+                                  color: '#ef4444',
+                                  border: '1px solid rgba(239,68,68,0.3)',
+                                  fontSize: '0.72rem',
+                                }}
+                                title={m.revoked_at ? `Revoked at ${new Date(m.revoked_at).toLocaleString()}` : 'Revoked'}
+                              >
+                                REVOKED
+                              </span>
+                            ) : (
+                              <span
+                                className="status-badge"
+                                style={{
+                                  background: 'rgba(34,197,94,0.12)',
+                                  color: '#22c55e',
+                                  border: '1px solid rgba(34,197,94,0.25)',
+                                  fontSize: '0.72rem',
+                                }}
+                              >
+                                ACTIVE
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>
+                            <button
+                              className="copy-key"
+                              style={{ marginRight: '4px', padding: '2px 5px' }}
+                              onClick={() => openBudgetModal(m)}
+                              title="Set / Edit Budget"
+                            >
+                              <Edit2 size={11} />
+                            </button>
+                            {budget !== null ? (
+                              <span style={{ color: isOverBudget ? '#ef4444' : 'var(--text-main)' }}>
+                                ${budget.toFixed(2)}
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--text-muted)' }}>No cap</span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: '0.85rem' }}>
+                            <span style={{ color: isOverBudget ? '#ef4444' : 'var(--text-main)', fontWeight: isOverBudget ? 700 : 400 }}>
+                              {fmtUsd(monthSpend)}
+                              {isOverBudget && (
+                                <span title="Over budget" style={{ marginLeft: '4px' }}>⚠️</span>
+                              )}
+                            </span>
+                          </td>
                           <td className="mono" style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                             {new Date(m.created_at).toLocaleDateString()}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', alignItems: 'center' }}>
+                              {/* Revoke / Unrevoke button */}
+                              <button
+                                type="button"
+                                className={`copy-key ${m.is_revoked ? '' : 'btn-revoke-active'}`}
+                                style={{
+                                  padding: '4px 8px',
+                                  fontSize: '0.75rem',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '3px',
+                                  background: m.is_revoked ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)',
+                                  color: m.is_revoked ? '#22c55e' : '#ef4444',
+                                  border: `1px solid ${m.is_revoked ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}`,
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  opacity: isLoadingRevoke ? 0.6 : 1,
+                                }}
+                                onClick={() => handleToggleRevoke(m)}
+                                disabled={isLoadingRevoke}
+                                title={m.is_revoked ? 'Reinstate API Key' : 'Revoke API Key'}
+                              >
+                                {m.is_revoked ? <Shield size={12} /> : <ShieldOff size={12} />}
+                                {isLoadingRevoke ? '...' : m.is_revoked ? 'Reinstate' : 'Revoke'}
+                              </button>
+
+                              {/* Delete button */}
+                              <button
+                                type="button"
+                                className="delete-row-btn"
+                                onClick={() => handleDeleteMember(m.id, m.email)}
+                                title="Remove Team Member"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -458,6 +867,13 @@ export default function OrgManager({
               <button className="canva-action-btn" onClick={() => setShowInviteModal(true)}>
                 <UserPlus size={18} /> Add Members
               </button>
+              <button
+                className="canva-action-btn btn-danger"
+                onClick={(e) => handleDeleteTeam(selectedTeam.id, selectedTeam.name, e)}
+                title="Delete Current Team"
+              >
+                <Trash2 size={18} /> Delete Team
+              </button>
             </div>
           </>
         )}
@@ -473,6 +889,12 @@ export default function OrgManager({
                 <X size={20} />
               </button>
             </div>
+            {modalError && (
+              <div className="alert-box alert-error" style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} />
+                <span>{modalError}</span>
+              </div>
+            )}
             <form onSubmit={handleCreateOrg}>
               <div className="form-group">
                 <label>Organization Name</label>
@@ -490,8 +912,8 @@ export default function OrgManager({
                 <button type="button" className="btn-secondary" onClick={() => setShowOrgModal(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary">
-                  Create Organization
+                <button type="submit" className="btn-primary" disabled={creating}>
+                  {creating ? 'Creating...' : 'Create Organization'}
                 </button>
               </div>
             </form>
@@ -504,11 +926,17 @@ export default function OrgManager({
         <div className="modal-overlay" onClick={() => setShowProjectModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Create New Project in {selectedOrg?.name}</h3>
+              <h3>Create New Project in {selectedOrg?.name || 'Organization'}</h3>
               <button className="modal-close-btn" onClick={() => setShowProjectModal(false)}>
                 <X size={20} />
               </button>
             </div>
+            {modalError && (
+              <div className="alert-box alert-error" style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} />
+                <span>{modalError}</span>
+              </div>
+            )}
             <form onSubmit={handleCreateProject}>
               <div className="form-group">
                 <label>Project Name</label>
@@ -526,8 +954,8 @@ export default function OrgManager({
                 <button type="button" className="btn-secondary" onClick={() => setShowProjectModal(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary">
-                  Create Project
+                <button type="submit" className="btn-primary" disabled={creating}>
+                  {creating ? 'Creating...' : 'Create Project'}
                 </button>
               </div>
             </form>
@@ -540,11 +968,17 @@ export default function OrgManager({
         <div className="modal-overlay" onClick={() => setShowTeamModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Create New Team in {selectedProject?.name}</h3>
+              <h3>Create New Team in {selectedProject?.name || 'Project'}</h3>
               <button className="modal-close-btn" onClick={() => setShowTeamModal(false)}>
                 <X size={20} />
               </button>
             </div>
+            {modalError && (
+              <div className="alert-box alert-error" style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} />
+                <span>{modalError}</span>
+              </div>
+            )}
             <form onSubmit={handleCreateTeam}>
               <div className="form-group">
                 <label>Team Name</label>
@@ -562,8 +996,8 @@ export default function OrgManager({
                 <button type="button" className="btn-secondary" onClick={() => setShowTeamModal(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary">
-                  Create Team
+                <button type="submit" className="btn-primary" disabled={creating}>
+                  {creating ? 'Creating...' : 'Create Team'}
                 </button>
               </div>
             </form>
@@ -685,6 +1119,83 @@ export default function OrgManager({
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: Set / Edit Monthly Budget */}
+      {showBudgetModal && budgetModalMember && (
+        <div className="modal-overlay" onClick={() => setShowBudgetModal(false)}>
+          <div className="modal-card" style={{ maxWidth: '420px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <DollarSign size={18} color="var(--accent-cyan)" />
+                Monthly Budget for {budgetModalMember.email.split('@')[0]}
+              </h3>
+              <button className="modal-close-btn" onClick={() => setShowBudgetModal(false)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
+              Set a monthly spending cap in USD for this employee. Leave blank to remove the cap entirely.
+              Requests will be blocked (HTTP 403) once the cap is reached for the calendar month.
+            </p>
+
+            {budgetModalError && (
+              <div className="alert-box alert-error" style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertCircle size={16} />
+                <span>{budgetModalError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveBudget}>
+              <div className="form-group">
+                <label>Monthly Budget (USD)</label>
+                <div style={{ position: 'relative' }}>
+                  <span style={{
+                    position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)',
+                    color: 'var(--text-muted)', fontSize: '1rem', pointerEvents: 'none',
+                  }}>$</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    autoFocus
+                    className="form-input"
+                    style={{ paddingLeft: '26px' }}
+                    placeholder="e.g. 50.00 — leave blank to remove cap"
+                    value={budgetInput}
+                    onChange={(e) => setBudgetInput(e.target.value)}
+                  />
+                </div>
+                {budgetModalMember.current_month_spend !== undefined && (
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                    Current month spend: <strong style={{ color: 'var(--text-main)' }}>{fmtUsd(budgetModalMember.current_month_spend)}</strong>
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1rem' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setBudgetInput('');
+                    setBudgetModalError('');
+                  }}
+                  title="Clear cap"
+                >
+                  Remove Cap
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setShowBudgetModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" disabled={budgetSaving}>
+                  {budgetSaving ? 'Saving...' : 'Save Budget'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

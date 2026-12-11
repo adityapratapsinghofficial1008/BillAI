@@ -1,30 +1,64 @@
 # Dependencies
 node_modules/
-client/node_modules/
+**/node_modules/
 
-# Build output
-client/dist/
+# Production & Build Bundles
 dist/
+**/dist/
 build/
+**/build/
 
-# Environment variables & secrets
+# Environment Variables & Secrets
 .env
-.env*.local
+.env.local
+.env.*.local
 *.env
+!.env.example
+!**/env.example
+!**/.env.example
+
+# Cache & Temporary Directories
+.vite/
+**/.vite/
+.cache/
+**/.cache/
+.tmp/
+.temp/
 
 # Logs
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
 
-# OS / Editor files
+# Testing & Coverage
+coverage/
+.nyc_output/
+
+# Operating System Files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
+desktop.ini
+
+# IDEs and Code Editors
 .vscode/
+!.vscode/extensions.json
 .idea/
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
-*.sw?
+*.swp
+*.swo
+
+# Database & Dump files
+*.sqlite
+*.sqlite3
+*.db

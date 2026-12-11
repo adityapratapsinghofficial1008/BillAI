@@ -1,13 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, AlertCircle, Copy, Check, Key, ShieldCheck, Terminal } from 'lucide-react';
+import { apiFetch, gatewayUrl } from '../lib/api';
 
 export default function AcceptInvite() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [memberData, setMemberData] = useState(null);
   const [copied, setCopied] = useState(false);
+  const acceptStarted = useRef(false);
 
   useEffect(() => {
+    if (acceptStarted.current) return;
+    acceptStarted.current = true;
+
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token');
 
@@ -17,7 +22,7 @@ export default function AcceptInvite() {
       return;
     }
 
-    fetch(`/api/team-members/accept?token=${encodeURIComponent(token)}`)
+    apiFetch(`/api/team-members/accept?token=${encodeURIComponent(token)}`)
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) {
@@ -42,7 +47,7 @@ export default function AcceptInvite() {
   };
 
   const psSnippet = memberData
-    ? `Invoke-RestMethod -Uri "http://localhost:3001/v1/groq/chat/completions" -Method Post -Headers @{ "X-BillAI-Key" = "${memberData.billai_key}"; "Authorization" = "Bearer YOUR_GROQ_API_KEY" } -ContentType "application/json" -Body '{"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "Hello world"}]}'`
+    ? `Invoke-RestMethod -Uri "${gatewayUrl('/groq/chat/completions')}" -Method Post -Headers @{ "X-BillAI-Key" = "${memberData.billai_key}"; "Authorization" = "Bearer YOUR_GROQ_API_KEY" } -ContentType "application/json" -Body '{"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "Hello world"}]}'`
     : '';
 
   return (

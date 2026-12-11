@@ -29,10 +29,14 @@ import {
   ChevronRight,
   ChevronDown,
   Check,
+  Zap,
+  Hash,
+  Users,
 } from 'lucide-react';
 import Auth from './components/Auth';
 import OrgManager from './components/OrgManager';
 import AcceptInvite from './components/AcceptInvite';
+import { apiFetch } from './lib/api';
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem('billai_token') || '');
@@ -48,6 +52,15 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem('billai_theme') || 'dark');
 
+  // Pricing management state
+  const [pricingData, setPricingData] = useState([]);
+  const [pricingLoading, setPricingLoading] = useState(false);
+  const [pricingError, setPricingError] = useState('');
+  const [pricingSuccess, setPricingSuccess] = useState('');
+  const [editingPricing, setEditingPricing] = useState(null); // {provider, model, input_price_per_1k, output_price_per_1k}
+  const [newPricing, setNewPricing] = useState({ provider: 'groq', model: '', input_price_per_1k: '', output_price_per_1k: '' });
+  const [showAddPricingForm, setShowAddPricingForm] = useState(false);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('billai_theme', theme);
@@ -55,8 +68,8 @@ export default function App() {
 
   const path = window.location.pathname;
 
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'hierarchy'
-  const [spendViewMode, setSpendViewMode] = useState('team'); // 'team' | 'employee'
+  const [activeTab, setActiveTab] = useState(() => localStorage.getItem('billai_active_tab') || 'dashboard'); // 'dashboard' | 'hierarchy' | 'pricing'
+  const [spendViewMode, setSpendViewMode] = useState('employee'); // 'employee' | 'team'
 
   // Multi-Tenant Hierarchy Context
   const [orgs, setOrgs] = useState([]);
@@ -65,8 +78,17 @@ export default function App() {
   const [selectedProject, setSelectedProject] = useState(null);
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
 
+  // Persist activeTab to localStorage
+  const handleSetActiveTab = (tab) => {
+    setActiveTab(tab);
+    localStorage.setItem('billai_active_tab', tab);
+  };
+
   const [summary, setSummary] = useState({
     total_spend_this_month: 0,
+    total_input_tokens: 0,
+    total_output_tokens: 0,
+    total_tokens: 0,
     missing_pricing_count: 0,
     total_requests: 0,
   });
@@ -98,18 +120,31 @@ export default function App() {
     setUser(null);
     localStorage.removeItem('billai_token');
     localStorage.removeItem('billai_user');
+    localStorage.removeItem('billai_selected_org_id');
+    localStorage.removeItem('billai_selected_project_id');
+    localStorage.removeItem('billai_active_tab');
   };
 
-  // Fetch Organizations on login
+  // Fetch Organizations on login — restores previously selected org from localStorage
   const fetchOrgs = async () => {
     if (!token) return;
     try {
-      const res = await fetch('/api/organizations', { headers: authHeaders });
+      const res = await apiFetch('/api/organizations', { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setOrgs(data);
-        if (data.length > 0 && !selectedOrg) {
-          setSelectedOrg(data[0]);
+        if (data.length > 0) {
+          const savedOrgId = localStorage.getItem('billai_selected_org_id');
+          setSelectedOrg((prev) => {
+            if (prev && data.some((o) => o.id === prev.id)) return prev;
+            if (savedOrgId) {
+              const saved = data.find((o) => o.id === savedOrgId);
+              if (saved) return saved;
+            }
+            return data[0];
+          });
+        } else {
+          setSelectedOrg(null);
         }
       }
     } catch (err) {
@@ -117,29 +152,60 @@ export default function App() {
     }
   };
 
+  // Persist selectedOrg to localStorage whenever it changes
+  useEffect(() => {
+    if (selectedOrg) {
+      localStorage.setItem('billai_selected_org_id', selectedOrg.id);
+    }
+  }, [selectedOrg]);
+
   useEffect(() => {
     fetchOrgs();
   }, [token]);
 
-  // Fetch Projects when selectedOrg changes
-  useEffect(() => {
-    if (!selectedOrg || !token) {
+  // Fetch Projects when selectedOrg changes — restores previously selected project from localStorage
+  const fetchProjects = async (targetOrg = selectedOrg) => {
+    if (!targetOrg || !token) {
       setProjects([]);
       setSelectedProject(null);
       return;
     }
-    fetch(`/api/organizations/${selectedOrg.id}/projects`, { headers: authHeaders })
-      .then((res) => res.json())
-      .then((data) => {
-        setProjects(data);
-        if (data.length > 0) {
-          setSelectedProject(data[0]);
-        } else {
-          setSelectedProject(null);
+    try {
+      const res = await apiFetch(`/api/organizations/${targetOrg.id}/projects`, { headers: authHeaders });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setProjects(data);
+          const savedProjectId = localStorage.getItem('billai_selected_project_id');
+          setSelectedProject((prev) => {
+            if (data.length === 0) return null;
+            if (prev && data.some((p) => p.id === prev.id)) return prev;
+            if (savedProjectId) {
+              const saved = data.find((p) => p.id === savedProjectId);
+              if (saved) return saved;
+            }
+            // Don't auto-select a project — keep "All Projects" as default
+            return null;
+          });
         }
-      })
-      .catch((err) => console.error('Failed to fetch projects:', err));
+      }
+    } catch (err) {
+      console.error('Failed to fetch projects:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchProjects(selectedOrg);
   }, [selectedOrg, token]);
+
+  // Persist selectedProject to localStorage whenever it changes
+  useEffect(() => {
+    if (selectedProject) {
+      localStorage.setItem('billai_selected_project_id', selectedProject.id);
+    } else {
+      localStorage.removeItem('billai_selected_project_id');
+    }
+  }, [selectedProject]);
 
   // Fetch Dashboard Data scoped by selected project or organization
   const fetchDashboardData = async () => {
@@ -155,10 +221,10 @@ export default function App() {
 
     try {
       const [sumRes, teamRes, memberRes, logsRes] = await Promise.all([
-        fetch(`/api/dashboard/summary${queryParam}`, { headers: authHeaders }),
-        fetch(`/api/dashboard/by-team${queryParam}`, { headers: authHeaders }),
-        fetch(`/api/dashboard/by-member${queryParam}`, { headers: authHeaders }),
-        fetch(`/api/dashboard/logs${queryParam}`, { headers: authHeaders }),
+        apiFetch(`/api/dashboard/summary${queryParam}`, { headers: authHeaders }),
+        apiFetch(`/api/dashboard/by-team${queryParam}`, { headers: authHeaders }),
+        apiFetch(`/api/dashboard/by-member${queryParam}`, { headers: authHeaders }),
+        apiFetch(`/api/dashboard/logs${queryParam}`, { headers: authHeaders }),
       ]);
 
       if (sumRes.ok) setSummary(await sumRes.json());
@@ -172,24 +238,115 @@ export default function App() {
     }
   };
 
+  // Fetch Pricing Data
+  const fetchPricing = async () => {
+    if (!token) return;
+    setPricingLoading(true);
+    try {
+      const res = await apiFetch('/api/pricing', { headers: authHeaders });
+      if (res.ok) {
+        setPricingData(await res.json());
+      }
+    } catch (err) {
+      console.error('Failed to fetch pricing:', err);
+    } finally {
+      setPricingLoading(false);
+    }
+  };
+
+  const handleUpsertPricing = async (entry) => {
+    setPricingError('');
+    setPricingSuccess('');
+    try {
+      const res = await apiFetch('/api/pricing', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(entry),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPricingError(data.error || 'Failed to save pricing');
+      } else {
+        setPricingSuccess(`Pricing for ${entry.model} saved successfully!`);
+        setEditingPricing(null);
+        setShowAddPricingForm(false);
+        setNewPricing({ provider: 'groq', model: '', input_price_per_1k: '', output_price_per_1k: '' });
+        fetchPricing();
+        setTimeout(() => setPricingSuccess(''), 4000);
+      }
+    } catch (err) {
+      setPricingError('Network error saving pricing');
+    }
+  };
+
+  const handleDeletePricing = async (provider, model) => {
+    setPricingError('');
+    try {
+      const res = await apiFetch(`/api/pricing/${encodeURIComponent(provider)}/${encodeURIComponent(model)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (res.ok) {
+        fetchPricing();
+        setPricingSuccess(`Pricing for ${model} deleted.`);
+        setTimeout(() => setPricingSuccess(''), 4000);
+      } else {
+        const d = await res.json();
+        setPricingError(d.error || 'Failed to delete');
+      }
+    } catch (err) {
+      setPricingError('Network error deleting pricing');
+    }
+  };
+
+  const handleBackfill = async () => {
+    setPricingError('');
+    setPricingSuccess('');
+    try {
+      const res = await apiFetch('/api/pricing/backfill', {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPricingError(data.error || 'Backfill failed');
+      } else {
+        setPricingSuccess(data.message);
+        fetchDashboardData(); // refresh spend numbers
+        setTimeout(() => setPricingSuccess(''), 5000);
+      }
+    } catch (err) {
+      setPricingError('Network error during backfill');
+    }
+  };
+
+  const [refreshing, setRefreshing] = useState(false);
+
   const handleRefresh = async () => {
     if (!token) return;
+    setRefreshing(true);
     setLoading(true);
     try {
       await Promise.all([
         fetchOrgs(),
+        fetchProjects(),
         fetchDashboardData(),
+        fetchPricing(),
       ]);
     } catch (err) {
       console.error('Failed to refresh data:', err);
     } finally {
-      setLoading(false);
+      setTimeout(() => {
+        setRefreshing(false);
+        setLoading(false);
+      }, 400);
     }
   };
 
   useEffect(() => {
     if (token) {
       fetchDashboardData();
+      fetchPricing();
     }
   }, [token, selectedOrg, selectedProject]);
 
@@ -273,7 +430,7 @@ export default function App() {
         <nav className="sidebar-menu">
           <button
             className={`sidebar-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setActiveTab('dashboard')}
+            onClick={() => handleSetActiveTab('dashboard')}
             title="Spend Dashboard"
           >
             <PieChart size={20} />
@@ -282,11 +439,20 @@ export default function App() {
 
           <button
             className={`sidebar-item ${activeTab === 'hierarchy' ? 'active' : ''}`}
-            onClick={() => setActiveTab('hierarchy')}
+            onClick={() => handleSetActiveTab('hierarchy')}
             title="Org's Hierarchy"
           >
             <Building2 size={20} />
             {!sidebarCollapsed && <span>Org&apos;s Hierarchy</span>}
+          </button>
+
+          <button
+            className={`sidebar-item ${activeTab === 'pricing' ? 'active' : ''}`}
+            onClick={() => handleSetActiveTab('pricing')}
+            title="Pricing Config"
+          >
+            <DollarSign size={20} />
+            {!sidebarCollapsed && <span>Pricing Config</span>}
           </button>
         </nav>
 
@@ -339,11 +505,11 @@ export default function App() {
             className="sidebar-item"
             style={{ padding: '0.5rem 0.75rem' }}
             onClick={handleRefresh}
-            disabled={loading}
+            disabled={loading || refreshing}
             title="Refresh Data"
           >
-            <RefreshCw size={18} className={loading ? 'spin' : ''} />
-            {!sidebarCollapsed && <span>Refresh</span>}
+            <RefreshCw size={18} className={refreshing ? 'spin' : ''} />
+            {!sidebarCollapsed && <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>}
           </button>
 
           <button
@@ -364,7 +530,7 @@ export default function App() {
         <header className="header" style={{ marginBottom: '1.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '2rem' }}>
             <h1 style={{ fontSize: '2.2rem', fontFamily: 'var(--font-display)', fontWeight: 700, color: 'var(--header-title-color)', letterSpacing: '-0.02em' }}>
-              {activeTab === 'dashboard' ? 'Spend Dashboard' : "Organization's Hierarchy"}
+              {activeTab === 'dashboard' ? 'Spend Dashboard' : activeTab === 'hierarchy' ? "Organization's Hierarchy" : 'Pricing Config'}
             </h1>
           </div>
 
@@ -372,16 +538,23 @@ export default function App() {
             <div className="canva-nav-bar">
               <button
                 className={`canva-pill-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
-                onClick={() => setActiveTab('dashboard')}
+                onClick={() => handleSetActiveTab('dashboard')}
               >
                 <PieChart size={16} /> Dashboard
               </button>
 
               <button
                 className={`canva-pill-btn ${activeTab === 'hierarchy' ? 'active' : ''}`}
-                onClick={() => setActiveTab('hierarchy')}
+                onClick={() => handleSetActiveTab('hierarchy')}
               >
                 <Building2 size={16} /> Hierarchy
+              </button>
+
+              <button
+                className={`canva-pill-btn ${activeTab === 'pricing' ? 'active' : ''}`}
+                onClick={() => handleSetActiveTab('pricing')}
+              >
+                <DollarSign size={16} /> Pricing
               </button>
             </div>
           </div>
@@ -401,6 +574,196 @@ export default function App() {
           setSelectedProject={setSelectedProject}
           onRefreshAll={fetchOrgs}
         />
+      ) : activeTab === 'pricing' ? (
+        /* ── Pricing Management Tab ── */
+        <div style={{ maxWidth: '900px', margin: '0 auto' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
+            <div>
+              <h2 style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.25rem' }}>Model Pricing Configuration</h2>
+              <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Set per-1K token prices for each model so BillAI can calculate accurate costs.</p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+              <button
+                onClick={handleBackfill}
+                style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', borderRadius: '10px', padding: '0.55rem 1rem', fontSize: '0.85rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                title="Calculate cost for existing logs that are missing a price"
+              >
+                ⚡ Backfill Past Costs
+              </button>
+              <button
+                className="btn-primary"
+                onClick={() => { setShowAddPricingForm(true); setEditingPricing(null); setPricingError(''); }}
+                style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              >
+                <span style={{ fontSize: '1.2rem', lineHeight: 1 }}>+</span> Add Model Price
+              </button>
+            </div>
+          </div>
+
+          {pricingError && (
+            <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171', borderRadius: '10px', padding: '0.75rem 1rem', marginBottom: '1rem', fontSize: '0.875rem' }}>
+              {pricingError}
+            </div>
+          )}
+          {pricingSuccess && (
+            <div style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', borderRadius: '10px', padding: '0.75rem 1rem', marginBottom: '1rem', fontSize: '0.875rem' }}>
+              {pricingSuccess}
+            </div>
+          )}
+
+          {/* Add / Edit form */}
+          {(showAddPricingForm || editingPricing) && (
+            <div style={{ background: 'var(--panel-bg)', border: '1px solid var(--panel-border)', borderRadius: '14px', padding: '1.5rem', marginBottom: '1.5rem' }}>
+              <div style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1rem', color: 'var(--accent-cyan)' }}>
+                {editingPricing ? `Edit: ${editingPricing.model}` : 'Add New Model Pricing'}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 1fr 1fr', gap: '0.75rem', alignItems: 'end' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>PROVIDER</label>
+                  <input
+                    className="search-input"
+                    placeholder="groq"
+                    value={editingPricing ? editingPricing.provider : newPricing.provider}
+                    onChange={(e) => editingPricing
+                      ? setEditingPricing({ ...editingPricing, provider: e.target.value })
+                      : setNewPricing({ ...newPricing, provider: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>MODEL NAME (exact match)</label>
+                  <input
+                    className="search-input"
+                    placeholder="e.g. llama3-8b-8192"
+                    value={editingPricing ? editingPricing.model : newPricing.model}
+                    onChange={(e) => editingPricing
+                      ? setEditingPricing({ ...editingPricing, model: e.target.value })
+                      : setNewPricing({ ...newPricing, model: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>INPUT $/1K TOKENS</label>
+                  <input
+                    className="search-input"
+                    type="number"
+                    step="0.000001"
+                    placeholder="0.00008"
+                    value={editingPricing ? editingPricing.input_price_per_1k : newPricing.input_price_per_1k}
+                    onChange={(e) => editingPricing
+                      ? setEditingPricing({ ...editingPricing, input_price_per_1k: e.target.value })
+                      : setNewPricing({ ...newPricing, input_price_per_1k: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '0.4rem' }}>OUTPUT $/1K TOKENS</label>
+                  <input
+                    className="search-input"
+                    type="number"
+                    step="0.000001"
+                    placeholder="0.00008"
+                    value={editingPricing ? editingPricing.output_price_per_1k : newPricing.output_price_per_1k}
+                    onChange={(e) => editingPricing
+                      ? setEditingPricing({ ...editingPricing, output_price_per_1k: e.target.value })
+                      : setNewPricing({ ...newPricing, output_price_per_1k: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem' }}>
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    const entry = editingPricing || newPricing;
+                    if (!entry.provider || !entry.model || entry.input_price_per_1k === '' || entry.output_price_per_1k === '') {
+                      setPricingError('All fields are required.');
+                      return;
+                    }
+                    handleUpsertPricing({
+                      provider: entry.provider.trim().toLowerCase(),
+                      model: entry.model.trim(),
+                      input_price_per_1k: parseFloat(entry.input_price_per_1k),
+                      output_price_per_1k: parseFloat(entry.output_price_per_1k),
+                    });
+                  }}
+                >
+                  {editingPricing ? 'Save Changes' : 'Add Pricing'}
+                </button>
+                <button
+                  style={{ background: 'var(--panel-bg)', border: '1px solid var(--panel-border)', color: 'var(--text-muted)', borderRadius: '8px', padding: '0.5rem 1rem', cursor: 'pointer' }}
+                  onClick={() => { setShowAddPricingForm(false); setEditingPricing(null); setPricingError(''); }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Pricing Table */}
+          <div className="table-container">
+            {pricingLoading ? (
+              <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>Loading pricing data...</div>
+            ) : pricingData.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+                <DollarSign size={36} style={{ marginBottom: '0.75rem', opacity: 0.4 }} />
+                <div style={{ fontWeight: 600, marginBottom: '0.5rem' }}>No pricing configured</div>
+                <div style={{ fontSize: '0.875rem' }}>Add model pricing so BillAI can calculate API costs.</div>
+              </div>
+            ) : (
+              <table className="logs-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Provider</th>
+                    <th>Model</th>
+                    <th>Input $/1K Tokens</th>
+                    <th>Output $/1K Tokens</th>
+                    <th>Last Updated</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pricingData.map((row) => (
+                    <tr key={`${row.provider}-${row.model}`}>
+                      <td>
+                        <span style={{ textTransform: 'uppercase', fontSize: '0.75rem', fontWeight: 700, color: 'var(--accent-cyan)', background: 'rgba(56,189,248,0.1)', padding: '0.2rem 0.5rem', borderRadius: '4px' }}>
+                          {row.provider}
+                        </span>
+                      </td>
+                      <td className="mono" style={{ fontWeight: 600 }}>{row.model}</td>
+                      <td className="mono">${parseFloat(row.input_price_per_1k).toFixed(6)}</td>
+                      <td className="mono">${parseFloat(row.output_price_per_1k).toFixed(6)}</td>
+                      <td className="mono" style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                        {new Date(row.updated_at).toLocaleDateString()}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                          <button
+                            onClick={() => { setEditingPricing({ ...row }); setShowAddPricingForm(false); setPricingError(''); }}
+                            style={{ background: 'rgba(56,189,248,0.1)', border: '1px solid rgba(56,189,248,0.2)', color: 'var(--accent-cyan)', borderRadius: '6px', padding: '0.25rem 0.6rem', cursor: 'pointer', fontSize: '0.8rem' }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeletePricing(row.provider, row.model)}
+                            style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.2)', color: '#f87171', borderRadius: '6px', padding: '0.25rem 0.6rem', cursor: 'pointer', fontSize: '0.8rem' }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div style={{ marginTop: '1.5rem', background: 'rgba(56,189,248,0.06)', border: '1px solid rgba(56,189,248,0.15)', borderRadius: '12px', padding: '1rem 1.25rem' }}>
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--accent-cyan)', marginBottom: '0.5rem' }}>💡 HOW PRICING WORKS</div>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+              BillAI calculates cost as: <code style={{ background: 'var(--panel-bg)', padding: '0.1rem 0.4rem', borderRadius: '4px', color: 'var(--text-main)' }}>(input_tokens / 1000) × input_$/1K + (output_tokens / 1000) × output_$/1K</code>.<br />
+              The <strong>model name must exactly match</strong> what the API returns in its response (e.g. <code style={{ background: 'var(--panel-bg)', padding: '0.1rem 0.4rem', borderRadius: '4px' }}>llama3-8b-8192</code>).<br />
+              Requests without a matching price entry will show <code style={{ background: 'var(--panel-bg)', padding: '0.1rem 0.4rem', borderRadius: '4px' }}>—</code> in the cost column.
+            </div>
+          </div>
+        </div>
       ) : (
         <>
           {/* Org / Project Context Filter Bar */}
@@ -501,57 +864,86 @@ export default function App() {
             </div>
           </div>
 
-          {/* Summary Cards matching Canva layout */}
+          {/* Summary Cards with Prominent Token & Spend Metrics */}
           <div className="stats-grid">
             <div className="stat-card">
-              <div className="stat-label">Total Spend (This Month)</div>
+              <div className="stat-label">Total Spend (USD)</div>
               <div className="stat-value mono" style={{ color: 'var(--accent-cyan)' }}>
-                ${summary.total_spend_this_month.toFixed(6)}
+                ${(summary.total_spend_this_month || 0).toFixed(6)}
               </div>
               <div className="stat-meta">
-                <DollarSign size={14} /> Calculated from employee usage logs
+                <DollarSign size={14} /> Aggregate cost across all employees
+              </div>
+            </div>
+
+            <div className="stat-card">
+              <div className="stat-label">Total Tokens Tracked</div>
+              <div className="stat-value mono" style={{ color: 'var(--accent-purple)' }}>
+                {(summary.total_tokens || 0).toLocaleString()}
+              </div>
+              <div className="stat-meta">
+                <Zap size={14} /> Combined input + output token volume
+              </div>
+            </div>
+
+            <div className="stat-card">
+              <div className="stat-label">Input / Output Breakdown</div>
+              <div style={{ display: 'flex', gap: '1.25rem', marginTop: '0.25rem', marginBottom: '0.25rem' }}>
+                <div>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', fontWeight: 600 }}>INPUT TOKENS</span>
+                  <span className="stat-value mono" style={{ fontSize: '1.3rem', color: 'var(--accent-cyan)' }}>
+                    {(summary.total_input_tokens || 0).toLocaleString()}
+                  </span>
+                </div>
+                <div style={{ borderLeft: '1px solid var(--panel-border)', paddingLeft: '1.25rem' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', fontWeight: 600 }}>OUTPUT TOKENS</span>
+                  <span className="stat-value mono" style={{ fontSize: '1.3rem', color: 'var(--accent-green)' }}>
+                    {(summary.total_output_tokens || 0).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+              <div className="stat-meta">
+                <Hash size={14} /> Token volume split
               </div>
             </div>
 
             <div className={`stat-card ${summary.missing_pricing_count > 0 ? 'warning-card' : ''}`}>
-              <div className="stat-label">Unpriced Logs Count</div>
-              <div className="stat-value mono" style={{ color: summary.missing_pricing_count > 0 ? 'var(--accent-orange)' : 'var(--text-main)' }}>
-                {summary.missing_pricing_count}
-              </div>
-              <div className="stat-meta">
-                <AlertTriangle size={14} /> Logs missing pricing schema (stored as NULL cost)
-              </div>
-            </div>
-
-            <div className="stat-card">
               <div className="stat-label">Total Proxied Requests</div>
-              <div className="stat-value mono" style={{ color: 'var(--accent-purple)' }}>
-                {summary.total_requests.toLocaleString()}
+              <div className="stat-value mono" style={{ color: summary.missing_pricing_count > 0 ? 'var(--accent-orange)' : 'var(--text-main)' }}>
+                {(summary.total_requests || 0).toLocaleString()}
               </div>
               <div className="stat-meta">
-                <Activity size={14} /> Calculated from employee usage logs
+                {summary.missing_pricing_count > 0 ? (
+                  <span style={{ color: 'var(--accent-orange)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <AlertTriangle size={14} /> {summary.missing_pricing_count} unpriced logs
+                  </span>
+                ) : (
+                  <>
+                    <Activity size={14} /> Total gateway requests processed
+                  </>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Bar Chart Section matching Canva visual layout */}
+          {/* Usage & Token Breakdown Section */}
           <div className="chart-section">
             <div className="section-title">
               <span style={{ fontSize: '1.1rem', fontWeight: 700 }}>
-                Spend Breakdown ({spendViewMode === 'team' ? 'Team-Level Rollup' : 'Per-Employee Breakdown'})
+                Usage & Spend Breakdown ({spendViewMode === 'employee' ? 'Per-Employee Breakdown' : 'Team-Level Rollup'})
               </span>
               <div className="view-toggle">
-                <button
-                  className={`toggle-btn ${spendViewMode === 'team' ? 'active' : ''}`}
-                  onClick={() => setSpendViewMode('team')}
-                >
-                  Team View
-                </button>
                 <button
                   className={`toggle-btn ${spendViewMode === 'employee' ? 'active' : ''}`}
                   onClick={() => setSpendViewMode('employee')}
                 >
                   Per-Employee
+                </button>
+                <button
+                  className={`toggle-btn ${spendViewMode === 'team' ? 'active' : ''}`}
+                  onClick={() => setSpendViewMode('team')}
+                >
+                  Team View
                 </button>
               </div>
             </div>
@@ -561,59 +953,148 @@ export default function App() {
                 <Activity size={36} color="var(--text-muted)" style={{ marginBottom: '0.75rem' }} />
                 <div className="canva-empty-title">No Usage Logs Recorded</div>
                 <div className="canva-empty-desc">
-                  No requests have been routed through the BillAI Gateway for this project yet. Send LLM requests using your team member API keys to track live spend.
+                  No requests have been routed through the BillAI Gateway for this project yet. Send LLM requests using your team member API keys to track live usage.
                 </div>
               </div>
             ) : (
-              <div style={{ width: '100%', height: 320 }}>
-                <ResponsiveContainer>
-                  <BarChart data={chartData} margin={{ top: 20, right: 30, left: 35, bottom: 25 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--panel-border)" vertical={false} />
-                    <XAxis
-                      dataKey={chartXKey}
-                      stroke="var(--text-muted)"
-                      tick={{ fill: 'var(--text-main)', fontSize: 12, fontWeight: 600 }}
-                      dy={10}
-                    />
-                    <YAxis
-                      width={100}
-                      stroke="var(--text-muted)"
-                      tick={{ fill: 'var(--text-muted)', fontSize: 12, fontWeight: 500 }}
-                      tickFormatter={(val) => `$${val}`}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--panel-bg)',
-                        borderColor: 'var(--panel-border)',
-                        borderRadius: '10px',
-                        color: 'var(--text-main)',
-                        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-                        padding: '0.75rem 1rem',
-                      }}
-                      itemStyle={{
-                        color: 'var(--text-main)',
-                        fontWeight: 600,
-                        fontSize: '0.9rem',
-                      }}
-                      labelStyle={{
-                        color: 'var(--accent-cyan)',
-                        fontWeight: 700,
-                        fontSize: '0.95rem',
-                        marginBottom: '0.25rem',
-                      }}
-                      formatter={(value) => [`$${parseFloat(value).toFixed(6)}`, 'Total Spend']}
-                    />
-                    <Bar dataKey="total_spend" radius={[12, 12, 0, 0]}>
-                      {chartData.map((entry, index) => (
-                        <Cell
-                          key={`cell-${index}`}
-                          fill={barColors[index % barColors.length]}
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <>
+                <div style={{ width: '100%', height: 320 }}>
+                  <ResponsiveContainer>
+                    <BarChart data={chartData} margin={{ top: 20, right: 30, left: 35, bottom: 25 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--panel-border)" vertical={false} />
+                      <XAxis
+                        dataKey={chartXKey}
+                        stroke="var(--text-muted)"
+                        tick={{ fill: 'var(--text-main)', fontSize: 12, fontWeight: 600 }}
+                        dy={10}
+                      />
+                      <YAxis
+                        width={100}
+                        stroke="var(--text-muted)"
+                        tick={{ fill: 'var(--text-muted)', fontSize: 12, fontWeight: 500 }}
+                        tickFormatter={(val) => `$${val}`}
+                      />
+                      <Tooltip
+                        content={({ active, payload, label }) => {
+                          if (active && payload && payload.length) {
+                            const data = payload[0].payload;
+                            return (
+                              <div
+                                style={{
+                                  backgroundColor: 'var(--panel-bg)',
+                                  border: '1px solid var(--panel-border)',
+                                  borderRadius: '10px',
+                                  padding: '0.75rem 1rem',
+                                  color: 'var(--text-main)',
+                                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+                                }}
+                              >
+                                <div style={{ color: 'var(--accent-cyan)', fontWeight: 700, fontSize: '0.95rem', marginBottom: '0.4rem' }}>
+                                  {label}
+                                </div>
+                                {data.team_name && spendViewMode === 'employee' && (
+                                  <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
+                                    Team: <strong style={{ color: 'var(--text-main)' }}>{data.team_name}</strong>
+                                  </div>
+                                )}
+                                <div style={{ fontSize: '0.85rem', marginBottom: '0.2rem' }}>
+                                  <strong>Total Tokens:</strong> {(data.total_tokens || 0).toLocaleString()}
+                                </div>
+                                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.4rem' }}>
+                                  (In: {(data.total_input_tokens || 0).toLocaleString()} | Out: {(data.total_output_tokens || 0).toLocaleString()})
+                                </div>
+                                <div style={{ fontSize: '0.85rem', marginBottom: '0.2rem' }}>
+                                  <strong>Total Cost:</strong> ${parseFloat(data.total_spend || 0).toFixed(6)}
+                                </div>
+                                <div style={{ fontSize: '0.85rem' }}>
+                                  <strong>Requests:</strong> {data.request_count || 0}
+                                </div>
+                              </div>
+                            );
+                          }
+                          return null;
+                        }}
+                      />
+                      <Bar dataKey="total_spend" radius={[12, 12, 0, 0]}>
+                        {chartData.map((entry, index) => (
+                          <Cell
+                            key={`cell-${index}`}
+                            fill={barColors[index % barColors.length]}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Per-Employee / Team Breakdown Table */}
+                <div style={{ marginTop: '2rem', borderTop: '1px solid var(--panel-border)', paddingTop: '1.25rem' }}>
+                  <div style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '1rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Users size={18} color="var(--accent-cyan)" />
+                    {spendViewMode === 'employee' ? 'Per-Employee Usage Ranking' : 'Team Usage Rollup'}
+                  </div>
+                  <div className="table-container">
+                    <table className="logs-table" style={{ width: '100%' }}>
+                      <thead>
+                        <tr>
+                          {spendViewMode === 'employee' ? (
+                            <>
+                              <th>Employee Email</th>
+                              <th>Team Label</th>
+                            </>
+                          ) : (
+                            <th>Team Name</th>
+                          )}
+                          <th>Input Tokens</th>
+                          <th>Output Tokens</th>
+                          <th style={{ color: 'var(--accent-cyan)' }}>Total Tokens</th>
+                          <th>Cost (USD)</th>
+                          <th>Requests</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {chartData.map((item, idx) => (
+                          <tr key={item.member_id || item.team_id || idx}>
+                            {spendViewMode === 'employee' ? (
+                              <>
+                                <td style={{ fontWeight: 600, color: 'var(--accent-cyan)' }}>
+                                  {item.member_email}
+                                </td>
+                                <td>
+                                  <span
+                                    className="status-badge"
+                                    style={{
+                                      background: 'rgba(56, 189, 248, 0.1)',
+                                      color: 'var(--accent-cyan)',
+                                      border: '1px solid rgba(56, 189, 248, 0.2)',
+                                      padding: '0.2rem 0.6rem',
+                                      fontSize: '0.75rem',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {item.team_name}
+                                  </span>
+                                </td>
+                              </>
+                            ) : (
+                              <td style={{ fontWeight: 600 }}>{item.team_name}</td>
+                            )}
+                            <td className="mono">{(item.total_input_tokens || 0).toLocaleString()}</td>
+                            <td className="mono">{(item.total_output_tokens || 0).toLocaleString()}</td>
+                            <td className="mono" style={{ fontWeight: 700, color: 'var(--accent-cyan)' }}>
+                              {(item.total_tokens || 0).toLocaleString()}
+                            </td>
+                            <td className="mono" style={{ fontWeight: 600 }}>
+                              ${parseFloat(item.total_spend || 0).toFixed(6)}
+                            </td>
+                            <td className="mono">{item.request_count}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
             )}
           </div>
 
